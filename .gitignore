@@ -1,0 +1,9 @@
+.venv/
+models/*.joblib
+data/*.csv
+.env
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.DS_Store
+.pytest_cache/
