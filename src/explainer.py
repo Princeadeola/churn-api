@@ -1,4 +1,6 @@
 """
+src/explainer.py
+
 SHAP-based model explainability.
 Provides global feature importance and per-prediction explanations
 rendered as human-readable factor descriptions for the API response.
@@ -27,50 +29,57 @@ def get_feature_names(pipeline) -> list:
     preprocessor = pipeline.named_steps["preprocessor"]
 
     # Numeric feature names are unchanged after scaling
-    num_features = preprocessor.transformers_[0][2]
+    num_features = list(preprocessor.transformers_[0][2])
 
     # Categorical feature names are expanded by OneHotEncoder
-    ohe         = preprocessor.transformers_[1][1].named_steps["encoder"]
+    ohe          = preprocessor.transformers_[1][1].named_steps["encoder"]
     cat_features = ohe.get_feature_names_out(
         preprocessor.transformers_[1][2]
     ).tolist()
 
-    return list(num_features) + cat_features
+    return num_features + cat_features
 
 
 def build_explainer(pipeline, X_sample: pd.DataFrame):
     """
     Build a SHAP TreeExplainer for the fitted XGBoost pipeline.
 
-    TreeExplainer is optimised for tree-based models — it computes
-    exact SHAP values in polynomial time rather than the exponential
-    time required for model-agnostic approaches.
-
-    X_sample is passed through the preprocessor first — SHAP operates
-    on the transformed feature space, not the raw input space.
+    Operates on the transformed feature space — SHAP needs the same
+    numerical matrix the classifier was trained on, not raw strings.
+    Returns (explainer, X_transformed) as a tuple.
     """
-    preprocessor = pipeline.named_steps["preprocessor"]
-    classifier   = pipeline.named_steps["classifier"]
+    preprocessor  = pipeline.named_steps["preprocessor"]
+    classifier    = pipeline.named_steps["classifier"]
 
     X_transformed = preprocessor.transform(X_sample)
 
-    explainer = shap.TreeExplainer(classifier)
+    # Use the underlying booster for compatibility across shap versions
+    try:
+        booster   = classifier.get_booster()
+        explainer = shap.TreeExplainer(booster)
+    except Exception:
+        explainer = shap.TreeExplainer(classifier)
+
     return explainer, X_transformed
 
 
-def compute_shap_values(explainer, X_transformed: np.ndarray):
+def compute_shap_values(explainer, X_transformed: np.ndarray) -> np.ndarray:
     """
     Compute SHAP values for the transformed feature matrix.
-    Returns a (n_samples, n_features) array of SHAP values
-    representing each feature's contribution to the churn prediction.
-    For binary classification XGBoost returns values for the positive class.
+
+    shap.TreeExplainer.shap_values() returns a 2D array of shape
+    (n_samples, n_features) for binary classification with XGBoost.
+    Normalises output across shap versions that return a list vs array.
     """
     shap_values = explainer.shap_values(X_transformed)
 
-    # XGBoost with binary objective returns a single 2D array
-    # Some versions return a list — normalise to 2D array
+    # Normalise: some shap versions return list [neg_class, pos_class]
     if isinstance(shap_values, list):
         shap_values = shap_values[1]
+
+    # Ensure 2D — single row comes back as 1D in some versions
+    if shap_values.ndim == 1:
+        shap_values = shap_values.reshape(1, -1)
 
     return shap_values
 
@@ -112,11 +121,8 @@ def explain_single_prediction(
     """
     Generate a human-readable explanation for one customer prediction.
 
-    Returns a dict containing:
-    - churn_probability: float between 0 and 1
-    - prediction: bool
-    - confidence: str label
-    - top_factors: list of dicts describing the top_n driving features
+    Returns a dict containing churn_probability, prediction, confidence,
+    and top_factors — the top_n features driving this specific prediction.
     """
     preprocessor  = pipeline.named_steps["preprocessor"]
     X_transformed = preprocessor.transform(X_row)
@@ -124,11 +130,11 @@ def explain_single_prediction(
     shap_values   = compute_shap_values(explainer, X_transformed)
     row_shap      = shap_values[0]
 
-    # Churn probability from the pipeline directly
+    # Churn probability from the full pipeline
     churn_prob = float(pipeline.predict_proba(X_row)[0, 1])
     prediction = churn_prob >= threshold
 
-    # Confidence label based on probability distance from threshold
+    # Confidence label based on probability distance from 0.5
     distance = abs(churn_prob - 0.5)
     if distance >= 0.3:
         confidence = "high"
@@ -138,13 +144,14 @@ def explain_single_prediction(
         confidence = "low"
 
     # Rank features by absolute SHAP value — largest contribution first
-    shap_series = pd.Series(row_shap, index=feature_names)
+    shap_series  = pd.Series(row_shap, index=feature_names)
     top_features = shap_series.abs().nlargest(top_n).index.tolist()
 
     top_factors = []
     for feat in top_features:
         shap_val   = float(shap_series[feat])
-        raw_val    = float(X_transformed[0, feature_names.index(feat)])
+        feat_idx   = feature_names.index(feat)
+        raw_val    = float(X_transformed[0, feat_idx])
         direction  = "increases" if shap_val > 0 else "decreases"
         pct_impact = abs(shap_val) * 100
 
@@ -173,12 +180,12 @@ def generate_and_save_global_shap(
     output_dir: str,
 ) -> None:
     """
-    Convenience function called from train.py after model selection.
-    Computes SHAP values on the test set and saves the beeswarm plot.
+    Compute SHAP values on the test set and save the global beeswarm plot.
+    Called from train.py after model selection.
     """
-    feature_names          = get_feature_names(pipeline)
+    feature_names            = get_feature_names(pipeline)
     explainer, X_transformed = build_explainer(pipeline, X_test)
-    shap_values            = compute_shap_values(explainer, X_transformed)
+    shap_values              = compute_shap_values(explainer, X_transformed)
 
     plot_global_importance(
         shap_values,
@@ -187,7 +194,7 @@ def generate_and_save_global_shap(
         os.path.join(output_dir, "shap_global.png"),
     )
 
-    # Save mean absolute SHAP values as a ranked importance table
+    # Ranked feature importance table by mean absolute SHAP value
     mean_abs = np.abs(shap_values).mean(axis=0)
     importance_df = (
         pd.DataFrame({"feature": feature_names, "mean_abs_shap": mean_abs})
