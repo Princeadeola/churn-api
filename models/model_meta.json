@@ -1,6 +1,6 @@
 {
   "model_name": "XGBoost",
-  "trained_at": "20260427_024615",
+  "trained_at": "20260427_030023",
   "threshold": 0.5248,
   "test_metrics": {
     "threshold": 0.5248,

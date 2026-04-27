@@ -194,6 +194,13 @@ def train() -> None:
     print(f"\n[train] Saved pipeline → {model_path}")
     print(f"[train] Saved metadata → {meta_path}")
     print(f"[train] Optimal threshold: {optimal_threshold:.4f}")
+
+    # ── SHAP global importance ────────────────────────────────────────────────
+    print("\n[train] Computing SHAP values on test set...")
+    from src.explainer import generate_and_save_global_shap
+    generate_and_save_global_shap(best["pipeline"], X_test, MODEL_DIR)
+
+    
     print("\n[train] Complete.")
 
 
