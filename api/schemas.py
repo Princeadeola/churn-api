@@ -41,8 +41,8 @@ class CustomerFeatures(BaseModel):
     StreamingTV:     str = Field("No",  description="Has streaming TV: Yes, No, or No internet service")
     StreamingMovies: str = Field("No",  description="Has streaming movies: Yes, No, or No internet service")
 
-    class Config:
-        json_schema_extra = {
+    model_config = {
+        "json_schema_extra": {
             "example": {
                 "gender": "Female",
                 "SeniorCitizen": 0,
@@ -65,7 +65,7 @@ class CustomerFeatures(BaseModel):
                 "StreamingMovies": "No",
             }
         }
-
+    }
 
 class ChurnFactor(BaseModel):
     """One feature's contribution to the churn prediction."""
